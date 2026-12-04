@@ -9,6 +9,7 @@ import Footer from '@/components/Footer'
 import Header from '@/components/Header'
 import { saveWatchProgress } from '@/lib/history'
 import { recordView } from '@/lib/views'
+import { reportPlayback } from '@/lib/playback-metrics'
 import { Lock, Flame } from 'lucide-react'
 import type { Movie, Episode } from '@/lib/types'
 
@@ -17,8 +18,11 @@ interface WatchContentProps {
     initialEp: number | null
 }
 
+const retryButtonClass = 'min-h-11 rounded-xl bg-amber-500 px-4 text-sm font-bold text-black hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400'
+
 function WatchContent({ movieId, initialEp }: WatchContentProps) {
     const videoRef = useRef<HTMLVideoElement | null>(null)
+    const playbackAttempts = useRef(new WeakMap<HTMLVideoElement, { startedAt: number; playing: boolean }>())
 
     const [user, setUser] = useState<User | null>(null)
     const [isVip, setIsVip] = useState<boolean>(false)
@@ -27,21 +31,12 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
     const [currentEp, setCurrentEp] = useState<Episode | null>(null)
     const [otherMovies, setOtherMovies] = useState<Movie[]>([])
     const [loading, setLoading] = useState<boolean>(true)
-    const [errorMsg, setErrorMsg] = useState<string>('')
+    const [loadIssue, setLoadIssue] = useState<'movie' | 'not-found' | 'episodes' | null>(null)
+    const [retry, setRetry] = useState<{ movieId: string; initialEp: number | null; episode: number | null } | null>(null)
     const [autoPlayNext, setAutoPlayNext] = useState<boolean>(true)
     const [watchedEpIds, setWatchedEpIds] = useState<Set<string>>(new Set())
     // เก็บ id ของตอนที่เล่นวิดีโอไม่สำเร็จ (ลิงก์ต้นทางมักมีอายุจำกัด)
     const [failedEpId, setFailedEpId] = useState<string | null>(null)
-
-    // โหลดข้อมูลเมื่อเปิดหน้า/เปลี่ยนเรื่อง — data-fetch-on-mount ที่ถูกต้อง
-    // (กฎ set-state-in-effect ยังไม่แยกแยะ setState หลัง await — disable เฉพาะจุด)
-    useEffect(() => {
-        if (movieId) {
-            // eslint-disable-next-line react-hooks/immutability -- helper defined below
-            loadAll(movieId)
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- โหลดเฉพาะเมื่อเปลี่ยนเรื่อง/ตอน
-    }, [movieId, initialEp])
 
     // อัปเดตประวัติการดู (localStorage + Supabase ถ้าล็อกอินอยู่)
     useEffect(() => {
@@ -57,24 +52,19 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
         }
     }, [currentEp, movie, episodes, user])
 
-    // สั่งให้วิดีโอเล่นอัตโนมัติเมื่อเปลี่ยนตอน + บันทึกยอดวิว (throttle 1 ครั้ง/6 ชม.ต่อเรื่อง)
+    // บันทึกยอดวิวต่อเรื่อง โดยมี throttle ใน recordView
     useEffect(() => {
-        if (videoRef.current && currentEp?.stream_path) {
-            videoRef.current.play().catch(() => {
-                // เบราว์เซอร์อาจบล็อก Auto-play แบบมีเสียง ให้รอผู้ใช้กดเล่น
-            })
-        }
         if (movie?.id) {
             recordView(movie.id)
         }
-    }, [currentEp, movie?.id])
+    }, [movie?.id])
 
     // ฟังก์ชันสำหรับหยุดและทำลายแทรกวิดีโอ/เสียงแบบเด็ดขาด 100%
     const stopAndClearVideo = () => {
         if (videoRef.current) {
             videoRef.current.pause()
             videoRef.current.currentTime = 0
-            videoRef.current.src = ''
+            videoRef.current.removeAttribute('src')
             videoRef.current.load()
         }
     }
@@ -86,15 +76,9 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
         }
     }, [])
 
-    /** เรียกครั้งเดียวตอนเปิดหน้า/เปลี่ยนเรื่อง */
-    const loadAll = (id: string) => {
-        checkUserAndAccess()
-        fetchMovieAndEpisodes(id)
-        fetchOtherMovies(id)
-    }
-
-    const checkUserAndAccess = async () => {
+    const checkUserAndAccess = async (signal: AbortSignal) => {
         const { data: { user } } = await supabase.auth.getUser()
+        if (signal.aborted) return
         setUser(user)
 
         if (user) {
@@ -102,72 +86,104 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
                 .from('subscriptions')
                 .select('status')
                 .eq('user_id', user.id)
+                .abortSignal(signal)
                 .maybeSingle()
 
-            if (sub && sub.status === 'active') {
-                setIsVip(true)
-            }
+            if (!signal.aborted) setIsVip(sub?.status === 'active')
+        } else {
+            setIsVip(false)
         }
     }
 
-    const fetchMovieAndEpisodes = async (id: string) => {
+    const retryLoading = () => {
+        if (!movieId) return
+        const previousEpisode = retry?.movieId === movieId && retry.initialEp === initialEp ? retry.episode : initialEp
+        setRetry({ movieId, initialEp, episode: currentEp?.episode_number ?? previousEpisode })
+    }
+
+    const fetchMovieAndEpisodes = async (id: string, requestedEpisode: number | null, signal: AbortSignal) => {
         setLoading(true)
+        setLoadIssue(null)
+        setFailedEpId(null)
+        setCurrentEp(null)
+        setEpisodes([])
+        let issue: 'movie' | 'episodes' = 'movie'
         try {
             const { data: movieData, error: movieError } = await supabase
                 .from('movies')
                 .select('*')
                 .eq('id', id)
+                .abortSignal(signal)
                 .maybeSingle()
 
-            if (movieError || !movieData) {
-                setErrorMsg('ไม่พบข้อมูลภาพยนตร์เรื่องนี้ในระบบ')
-                setLoading(false)
+            if (signal.aborted) return
+            if (movieError) throw movieError
+            if (!movieData) {
+                setLoadIssue('not-found')
                 return
             }
             setMovie(movieData)
 
+            issue = 'episodes'
             const { data: epData, error: epError } = await supabase
                 .from('episodes')
                 .select('*')
                 .eq('movie_id', id)
                 .order('episode_number', { ascending: true })
+                .abortSignal(signal)
 
-            if (epError || !epData || epData.length === 0) {
-                const fallback: Episode = {
-                    id: 'fallback-ep',
-                    movie_id: id,
-                    title: 'ตอนที่ 1 (ตัวอย่าง)',
-                    episode_number: 1,
-                    access_level: 'free',
-                    free_released_at: null,
-                    stream_path: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-                    is_published: true,
-                    created_at: ''
-                }
-                setEpisodes([fallback])
-                setCurrentEp(fallback)
-            } else {
-                setEpisodes(epData)
-                // เคารพค่า ?ep= ที่ส่งมาจากหน้าดูต่อ ถ้าไม่มีค่อยเริ่มตอนแรก
-                const requested = initialEp ? epData.find((ep) => ep.episode_number === initialEp) : null
-                setCurrentEp(requested || epData[0])
-            }
+            if (signal.aborted) return
+            if (epError) throw epError
+
+            setEpisodes(epData)
+            const requested = epData.find((ep) => ep.episode_number === requestedEpisode)
+            setCurrentEp(requested ?? epData[0] ?? null)
         } catch (err) {
+            if (signal.aborted) return
             console.error(err)
-            setErrorMsg('เกิดข้อผิดพลาดในการโหลดข้อมูล')
+            setEpisodes([])
+            setCurrentEp(null)
+            setLoadIssue(issue)
         } finally {
-            setLoading(false)
+            if (!signal.aborted) setLoading(false)
         }
     }
 
-    const fetchOtherMovies = async (currentMovieId: string) => {
+    const selectEpisode = (episode: Episode) => {
+        if (currentEp?.id === episode.id) return
+        setFailedEpId(null)
+        setCurrentEp(episode)
+    }
+
+    const fetchOtherMovies = async (currentMovieId: string, signal: AbortSignal) => {
         const { data } = await supabase
             .from('movies')
             .select('*')
             .neq('id', currentMovieId)
             .limit(6)
-        if (data) setOtherMovies(data)
+            .abortSignal(signal)
+        if (!signal.aborted && data) setOtherMovies(data)
     }
+
+    useEffect(() => {
+        if (!movieId) return
+        const controller = new AbortController()
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- auth state is set after getUser resolves
+        void checkUserAndAccess(controller.signal)
+        void fetchOtherMovies(movieId, controller.signal)
+        return () => controller.abort()
+    }, [movieId])
+
+    useEffect(() => {
+        if (!movieId) return
+        const controller = new AbortController()
+        const requested = retry && retry.movieId === movieId && retry.initialEp === initialEp
+            ? retry.episode
+            : initialEp
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- show the loading state while the current request is pending
+        void fetchMovieAndEpisodes(movieId, requested, controller.signal)
+        return () => controller.abort()
+    }, [movieId, initialEp, retry])
 
     const handleVideoEnded = () => {
         if (!autoPlayNext || !currentEp) return
@@ -175,7 +191,7 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
         const nextEp = episodes[currentIndex + 1]
 
         if (nextEp) {
-            setCurrentEp(nextEp)
+            selectEpisode(nextEp)
         }
     }
 
@@ -229,11 +245,16 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
         return <div className="min-h-screen bg-[#0b0b0d] text-white flex items-center justify-center text-xs animate-pulse">กำลังโหลดวิดีโอ...</div>
     }
 
-    if (errorMsg) {
+    if (loadIssue === 'movie' || loadIssue === 'not-found') {
         return (
             <div className="min-h-screen bg-[#0b0b0d] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
-                <p className="text-red-400 text-sm font-bold">{errorMsg}</p>
-                <Link href="/" onClick={stopAndClearVideo} className="bg-amber-500 text-black px-4 py-2 rounded-xl font-bold text-xs">
+                <p role="alert" className="text-red-400 text-sm font-bold">
+                    {loadIssue === 'movie' ? 'โหลดข้อมูลเรื่องนี้ไม่สำเร็จ' : 'ไม่พบเรื่องนี้ในระบบ'}
+                </p>
+                {loadIssue === 'movie' && (
+                    <button type="button" onClick={retryLoading} className={retryButtonClass}>ลองโหลดอีกครั้ง</button>
+                )}
+                <Link href="/" className="text-amber-400 underline underline-offset-4">
                     กลับสู่หน้าแรก
                 </Link>
             </div>
@@ -302,7 +323,7 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
                                             สมัครสมาชิก VIP รับชมได้ทันที
                                         </button>
                                     </div>
-                                ) : currentEp?.stream_path ? (
+                                ) : currentEp?.stream_path && !videoFailed ? (
                                     <div className="w-full h-full relative overflow-hidden bg-black flex items-center justify-center">
                                         <video
                                             ref={videoRef}
@@ -315,32 +336,49 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
                                             controlsList="nodownload"
                                             src={currentEp.stream_path}
                                             onEnded={handleVideoEnded}
-                                            onError={() => setFailedEpId(currentEp.id)}
+                                            onPlay={(event) => {
+                                                const video = event.currentTarget
+                                                if (playbackAttempts.current.has(video)) return
+                                                playbackAttempts.current.set(video, { startedAt: performance.now(), playing: false })
+                                                reportPlayback(currentEp, { event: 'play_attempt' })
+                                            }}
+                                            onPlaying={(event) => {
+                                                const attempt = playbackAttempts.current.get(event.currentTarget)
+                                                if (!attempt || attempt.playing) return
+                                                attempt.playing = true
+                                                reportPlayback(currentEp, {
+                                                    event: 'play_started',
+                                                    startupMs: Math.round(performance.now() - attempt.startedAt),
+                                                })
+                                            }}
+                                            onError={(event) => {
+                                                const video = event.currentTarget
+                                                if (!video.hasAttribute('src')) return
+                                                const attempt = playbackAttempts.current.get(video)
+                                                reportPlayback(currentEp, {
+                                                    event: 'video_error',
+                                                    phase: attempt?.playing ? 'playback' : attempt ? 'startup' : 'load',
+                                                    code: video.error?.code ?? 0,
+                                                })
+                                                setFailedEpId(currentEp.id)
+                                            }}
                                         >
                                             เบราว์เซอร์ของคุณไม่รองรับการเล่นวิดีโอ
                                         </video>
 
-                                        {videoFailed && (
-                                            <div className="absolute inset-0 z-20 bg-zinc-950/92 p-6 flex flex-col items-center justify-center text-center space-y-3">
-                                                <div className="text-4xl">📵</div>
-                                                <h3 className="text-sm font-extrabold text-white">เล่นวิดีโอตอนนี้ไม่ได้</h3>
-                                                <p className="text-[11px] text-zinc-400 leading-relaxed">
-                                                    ลิงก์วิดีโอจากต้นทางอาจหมดอายุแล้ว (ลิงก์มีอายุจำกัด)
-                                                    ลองเลือกตอนอื่น หรือให้แอดมินรันสคริปต์ดึงลิงก์ใหม่
-                                                </p>
-                                                <a
-                                                    href={currentEp.stream_path}
-                                                    target="_blank"
-                                                    rel="noreferrer"
-                                                    className="text-[11px] bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold px-4 py-2 rounded-xl border border-zinc-700/60 transition"
-                                                >
-                                                    เปิดลิงก์วิดีโอในแท็บใหม่
-                                                </a>
-                                            </div>
-                                        )}
                                     </div>
                                 ) : (
-                                    <div className="text-zinc-500 text-xs">ไม่พบไฟล์วิดีโอในตอนนี้</div>
+                                    <div className="space-y-4 px-6 text-center">
+                                        <p role="status" className="text-sm font-semibold text-zinc-200">
+                                            {loadIssue === 'episodes' ? 'โหลดรายการตอนไม่สำเร็จ'
+                                                : videoFailed ? 'เล่นวิดีโอตอนนี้ไม่ได้'
+                                                : currentEp ? 'ตอนนี้ยังไม่มีวิดีโอ'
+                                                : 'เรื่องนี้ยังไม่มีตอนให้รับชม'}
+                                        </p>
+                                        <button type="button" onClick={retryLoading} className={retryButtonClass}>
+                                            {videoFailed ? 'ลองเล่นอีกครั้ง' : 'ลองโหลดอีกครั้ง'}
+                                        </button>
+                                    </div>
                                 )}
                             </div>
                         </div>
@@ -351,28 +389,29 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
                             {/* Title & Action Bar */}
                             <div className="space-y-4">
                                 <h1 className="text-2xl md:text-3xl font-black text-white tracking-tight">
-                                    {movie?.title} <span className="text-amber-500">EP.{currentEp?.episode_number}</span>
+                                    {movie?.title} {currentEp && <span className="text-amber-500">EP.{currentEp.episode_number}</span>}
                                 </h1>
 
                                 <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-bold">
                                     <div className="flex items-center gap-2">
                                         <button
                                             disabled={currentIndex <= 0}
-                                            onClick={() => setCurrentEp(episodes[currentIndex - 1])}
+                                            onClick={() => selectEpisode(episodes[currentIndex - 1])}
                                             className="bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 px-4 py-2 rounded-xl transition flex items-center gap-1.5"
                                         >
                                             ⏮ ตอนก่อน
                                         </button>
                                         <button
-                                            disabled={currentIndex >= episodes.length - 1}
-                                            onClick={() => setCurrentEp(episodes[currentIndex + 1])}
+                                            disabled={currentIndex < 0 || currentIndex >= episodes.length - 1}
+                                            onClick={() => selectEpisode(episodes[currentIndex + 1])}
                                             className="bg-amber-500 hover:bg-amber-400 text-white disabled:opacity-40 px-5 py-2 rounded-xl transition flex items-center gap-1.5 shadow-lg shadow-amber-500/20"
                                         >
                                             ตอนถัดไป ⏭
                                         </button>
                                         <button
+                                            disabled={isLocked || videoFailed || !currentEp?.stream_path}
                                             onClick={handleToggleFullscreen}
-                                            className="bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 px-3.5 py-2 rounded-xl transition border border-zinc-700/60"
+                                            className="bg-zinc-800/90 hover:bg-zinc-700 disabled:opacity-40 text-zinc-300 px-3.5 py-2 rounded-xl transition border border-zinc-700/60"
                                         >
                                             ⛶ เต็มจอ
                                         </button>
@@ -406,7 +445,7 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
                                         return (
                                             <button
                                                 key={ep.id}
-                                                onClick={() => setCurrentEp(ep)}
+                                                onClick={() => selectEpisode(ep)}
                                                 className={`relative py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center ${isSelected
                                                         ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/30 ring-2 ring-amber-400'
                                                         : isEpLocked

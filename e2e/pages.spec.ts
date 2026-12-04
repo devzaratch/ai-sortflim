@@ -8,6 +8,84 @@ import { expect, test } from '@playwright/test'
 const TEST_TITLE = 'ปรารถนาอัลฟ่าต้องห้าม'
 const TEST_TITLE_URL = `/title/${encodeURIComponent(TEST_TITLE)}`
 
+test('หน้าดูแยกตอนว่างจากข้อผิดพลาดและลองเล่นตอนเดิมด้วยลิงก์ล่าสุด', async ({ page }) => {
+    const movieId = '6ab796fe-a55a-4b38-917f-423b22e80361'
+    let stage: 'load-error' | 'empty' | 'broken' | 'ready' = 'load-error'
+    const metrics: { event: string; episodeNumber: number; startupMs?: number; status: number }[] = []
+    page.on('response', (response) => {
+        if (new URL(response.url()).pathname === '/api/playback-metrics') {
+            metrics.push({ ...response.request().postDataJSON(), status: response.status() })
+        }
+    })
+
+    await page.route('**/rest/v1/**', async (route) => {
+        const url = new URL(route.request().url())
+        if (url.pathname.endsWith('/movies')) {
+            const exactId = url.searchParams.get('id') === `eq.${movieId}`
+            return route.fulfill({ json: exactId ? [{ id: movieId, title: TEST_TITLE }] : [] })
+        }
+        if (!url.pathname.endsWith('/episodes')) return route.fulfill({ status: 204 })
+        if (stage === 'load-error') return route.fulfill({ status: 400, json: { message: 'Fixture unavailable' } })
+        if (stage === 'empty') return route.fulfill({ json: [] })
+        return route.fulfill({
+            json: [
+                { id: 'episode-1', movie_id: movieId, episode_number: 1, access_level: 'free', stream_path: null },
+                {
+                    id: 'episode-2',
+                    movie_id: movieId,
+                    episode_number: 2,
+                    access_level: 'free',
+                    stream_path: stage === 'broken' ? '/watch-fixture-broken.mp4' : '/watch-fixture.wav',
+                },
+            ],
+        })
+    })
+    await page.route('**/watch-fixture-broken.mp4', (route) => route.abort())
+    // สร้าง PCM หนึ่งวินาทีให้ Chromium เล่นจริงโดยไม่เรียกเว็บวิดีโอภายนอก
+    const pcm = Buffer.alloc(44 + 8_000 * 2)
+    pcm.write('RIFF', 0)
+    pcm.writeUInt32LE(pcm.length - 8, 4)
+    pcm.write('WAVEfmt ', 8)
+    pcm.writeUInt32LE(16, 16)
+    pcm.writeUInt16LE(1, 20)
+    pcm.writeUInt16LE(1, 22)
+    pcm.writeUInt32LE(8_000, 24)
+    pcm.writeUInt32LE(16_000, 28)
+    pcm.writeUInt16LE(2, 32)
+    pcm.writeUInt16LE(16, 34)
+    pcm.write('data', 36)
+    pcm.writeUInt32LE(pcm.length - 44, 40)
+    await page.route('**/watch-fixture.wav', (route) => route.fulfill({ contentType: 'audio/wav', body: pcm }))
+
+    await page.goto(`${TEST_TITLE_URL}/watch?ep=2`)
+    await expect(page.getByText('โหลดรายการตอนไม่สำเร็จ')).toBeVisible()
+    await expect(page.locator('video')).toHaveCount(0)
+
+    stage = 'empty'
+    await page.getByRole('button', { name: 'ลองโหลดอีกครั้ง' }).click()
+    await expect(page.getByText('เรื่องนี้ยังไม่มีตอนให้รับชม')).toBeVisible()
+    await expect(page.locator('video')).toHaveCount(0)
+
+    stage = 'broken'
+    await page.getByRole('button', { name: 'ลองโหลดอีกครั้ง' }).click()
+    await expect(page.getByText('เล่นวิดีโอตอนนี้ไม่ได้')).toBeVisible()
+    await expect.poll(() => metrics.some((metric) =>
+        metric.event === 'video_error' && metric.episodeNumber === 2 && metric.status === 204)).toBe(true)
+
+    stage = 'ready'
+    await page.getByRole('button', { name: 'ลองเล่นอีกครั้ง' }).click()
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('EP.2')
+    const video = page.locator('video')
+    await expect(video).toHaveAttribute('src', '/watch-fixture.wav')
+    await video.evaluate(async (element: HTMLVideoElement) => {
+        element.muted = true
+        await element.play()
+    })
+    await expect.poll(() => metrics.some((metric) =>
+        metric.event === 'play_started' && metric.episodeNumber === 2 && metric.status === 204 &&
+        typeof metric.startupMs === 'number')).toBe(true)
+})
+
 test.describe('หน้าแรก', () => {
     test('โหลดหน้าแรกได้ มีแถบ Top 10 และการ์ดเรื่อง', async ({ page }) => {
         await page.goto('/')

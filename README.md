@@ -119,6 +119,9 @@ npm run dev
 
 ## Monitoring
 
+- **การเล่นวิดีโอ** — ค้นหา `"source":"playback"` ใน log ฝั่งเซิร์ฟเวอร์ แล้วจัดกลุ่มตาม `movieId` และ `episodeNumber` ใช้จำนวน `play_started` หารด้วย `play_attempt` เพื่อประมาณสัดส่วนการเริ่มเล่นสำเร็จ และใช้ `startupMs` ดูเวลาตั้งแต่เบราว์เซอร์รับคำสั่งเล่นจนวิดีโอเริ่มเล่นจริง เหตุการณ์ `video_error` แยกช่วงโหลด เริ่มเล่น และหลังเริ่มเล่นแล้ว สถิติอิงเหตุการณ์ที่เบราว์เซอร์ส่งมาถึง
+- **รีเฟรชลิงก์วิดีโอ** — `npm run newscraper` ใช้สคริปต์เดียวกับ PM2 แต่ละรอบบันทึก `episode_refresh_summary` พร้อมจำนวนตอนที่เพิ่ม อัปเดต ข้าม และล้มเหลว งานคืน exit code 1 เมื่อมีข้อผิดพลาด
+
 - **`GET /api/health`** — ตอบ 200 `{"status":"ok",...}` เมื่อ Supabase + view `episode_counts` ใช้งานได้, 503 เมื่อล้ม (no-store)
 - GitHub Actions มี job `production-smoke` รอ deploy เสร็จแล้วเช็ค `/api/health` ทุกครั้งที่ push ขึ้น main — พังจะเห็นใน PR/push ทันที
 - จะต่อยอด: เปิด Vercel Analytics / Speed Insights จาก dashboard หรือเอาผลจาก `instrumentation-client` ไปยิงบริการ APM
