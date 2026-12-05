@@ -9,30 +9,33 @@ const TEST_TITLE = 'ปรารถนาอัลฟ่าต้องห้า
 const TEST_TITLE_URL = `/title/${encodeURIComponent(TEST_TITLE)}`
 
 test('หน้าดูแยกตอนว่างจากข้อผิดพลาดและลองเล่นตอนเดิมด้วยลิงก์ล่าสุด', async ({ page }) => {
-    const movieId = '6ab796fe-a55a-4b38-917f-423b22e80361'
+    const requestedMovieId = '6ab796fe-a55a-4b38-917f-423b22e80361'
+    const fixtureMovieId = '00000000-0000-4000-8000-000000000001'
     let stage: 'load-error' | 'empty' | 'broken' | 'ready' = 'load-error'
     const metrics: { event: string; episodeNumber: number; startupMs?: number; status: number }[] = []
     page.on('response', (response) => {
         if (new URL(response.url()).pathname === '/api/playback-metrics') {
-            metrics.push({ ...response.request().postDataJSON(), status: response.status() })
+            const metric = { ...response.request().postDataJSON(), status: response.status() }
+            metrics.push(metric)
+            console.info('Playback metric response:', JSON.stringify(metric))
         }
     })
 
     await page.route('**/rest/v1/**', async (route) => {
         const url = new URL(route.request().url())
         if (url.pathname.endsWith('/movies')) {
-            const exactId = url.searchParams.get('id') === `eq.${movieId}`
-            return route.fulfill({ json: exactId ? [{ id: movieId, title: TEST_TITLE }] : [] })
+            const exactId = url.searchParams.get('id') === `eq.${requestedMovieId}`
+            return route.fulfill({ json: exactId ? [{ id: fixtureMovieId, title: TEST_TITLE }] : [] })
         }
         if (!url.pathname.endsWith('/episodes')) return route.fulfill({ status: 204 })
         if (stage === 'load-error') return route.fulfill({ status: 400, json: { message: 'Fixture unavailable' } })
         if (stage === 'empty') return route.fulfill({ json: [] })
         return route.fulfill({
             json: [
-                { id: 'episode-1', movie_id: movieId, episode_number: 1, access_level: 'free', stream_path: null },
+                { id: 'episode-1', movie_id: fixtureMovieId, episode_number: 1, access_level: 'free', stream_path: null },
                 {
                     id: 'episode-2',
-                    movie_id: movieId,
+                    movie_id: fixtureMovieId,
                     episode_number: 2,
                     access_level: 'free',
                     stream_path: stage === 'broken' ? '/watch-fixture-broken.mp4' : '/watch-fixture.wav',
@@ -69,8 +72,8 @@ test('หน้าดูแยกตอนว่างจากข้อผิ�
     stage = 'broken'
     await page.getByRole('button', { name: 'ลองโหลดอีกครั้ง' }).click()
     await expect(page.getByText('เล่นวิดีโอตอนนี้ไม่ได้')).toBeVisible()
-    await expect.poll(() => metrics.some((metric) =>
-        metric.event === 'video_error' && metric.episodeNumber === 2 && metric.status === 204)).toBe(true)
+    await expect.poll(() => metrics, { message: `Video error metric responses: ${JSON.stringify(metrics)}` })
+        .toContainEqual(expect.objectContaining({ event: 'video_error', episodeNumber: 2, status: 204 }))
 
     stage = 'ready'
     await page.getByRole('button', { name: 'ลองเล่นอีกครั้ง' }).click()

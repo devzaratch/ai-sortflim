@@ -73,3 +73,21 @@ jobs:
           done
           echo "::error::production /api/health ไม่ตอบ ok ภายใน 10 นาที"; cat /tmp/health.json || true
           exit 1
+
+      - name: Checkout for production browser check
+        uses: actions/checkout@v4
+
+      - name: Setup Node for production browser check
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install browser check dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Verify playback recovery and metrics on production
+        run: npx playwright test --config=playwright.production.config.ts
