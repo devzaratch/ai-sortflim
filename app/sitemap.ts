@@ -1,5 +1,6 @@
 import type { MetadataRoute } from 'next'
 import { getSupabaseServerClient } from '@/lib/supabase-server'
+import { getSiteUrl } from '@/lib/site-url'
 
 /**
  * sitemap.xml แบบ dynamic — สร้างจากชื่อเรื่องทั้งหมดใน Supabase
@@ -23,9 +24,9 @@ async function getMovieSlugs(): Promise<MovieSlugRow[]> {
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://ai-sortflim.vercel.app'
+    const siteUrl = getSiteUrl()
 
-    const staticPaths: MetadataRoute.Sitemap = ['', '/movies', '/login'].map((path) => ({
+    const staticPaths: MetadataRoute.Sitemap = ['', '/movies'].map((path) => ({
         url: `${siteUrl}${path}`,
         changeFrequency: 'daily',
         priority: path === '' ? 1 : 0.8,

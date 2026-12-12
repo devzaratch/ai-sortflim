@@ -1,4 +1,5 @@
-﻿import Footer from '@/components/Footer'
+import type { Metadata } from 'next'
+import Footer from '@/components/Footer'
 import Header from '@/components/Header'
 import MovieGrid from '@/components/MovieGrid'
 import Image from 'next/image'
@@ -9,6 +10,10 @@ import HomeSection from '@/components/home/HomeSection'
 import UpdateDate from '@/components/home/UpdateDate'
 import { getEpisodeCounts, getHeroMovies, getMoviesLight, getViewCounts } from '@/lib/data-server'
 import { formatViews } from '@/lib/views'
+
+export const metadata: Metadata = {
+    alternates: { canonical: '/' },
+}
 
 /**
  * หน้าแรก — Server Component (Wave 3 ข้อ 5)
