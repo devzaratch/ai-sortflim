@@ -4,7 +4,8 @@ import { useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Eye, EyeOff, Check, X } from 'lucide-react'
+import { Eye, EyeOff, X } from 'lucide-react'
+import UsernameField from '@/components/auth/UsernameField'
 
 export default function AuthPage() {
     const [isSignUp, setIsSignUp] = useState(false)
@@ -119,46 +120,7 @@ export default function AuthPage() {
                 </div>
 
                 <form onSubmit={handleAuth} className="flex flex-col gap-4">
-                    {isSignUp && (
-                        <div className="space-y-1">
-                            <label className="text-xs font-bold text-zinc-300">ชื่อผู้ใช้ (Username)</label>
-                            <div className="relative">
-                                <input
-                                    type="text"
-                                    required
-                                    value={username}
-                                    onChange={(e) => setUsername(e.target.value)}
-                                    className={`w-full px-4 py-3 bg-[#110f17] rounded-xl border text-white text-sm focus:outline-none transition placeholder:text-zinc-600 pr-10 ${username.length > 0
-                                        ? isUsernameValid
-                                            ? 'border-emerald-500/80 focus:border-emerald-500'
-                                            : 'border-red-500/80 focus:border-red-500'
-                                        : 'border-zinc-800 focus:border-amber-500'
-                                        }`}
-                                    placeholder="อย่างน้อย 4 ตัว"
-                                />
-                                {username.length > 0 && (
-                                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                                        {isUsernameValid ? (
-                                            <Check size={16} className="text-emerald-400" />
-                                        ) : (
-                                            <X size={16} className="text-red-400 cursor-pointer" onClick={() => setUsername('')} />
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                            {username.length > 0 ? (
-                                isUsernameValid ? (
-                                    <p className="text-[11px] text-emerald-400 pt-0.5 font-medium">ใช้ชื่อนี้ได้</p>
-                                ) : !isUsernameFormatValid ? (
-                                    <p className="text-[11px] text-red-400 pt-0.5 font-medium">ใช้อักษร a-z, A-Z และตัวเลข 0-9 เท่านั้น</p>
-                                ) : (
-                                    <p className="text-[11px] text-red-400 pt-0.5 font-medium">ต้องมีอย่างน้อย 4 ตัวอักษร</p>
-                                )
-                            ) : (
-                                <p className="text-[11px] text-zinc-500 pt-0.5">ใช้อักษร a-z, A-Z และตัวเลข 0-9 เท่านั้น</p>
-                            )}
-                        </div>
-                    )}
+                    {isSignUp && <UsernameField username={username} isValid={isUsernameValid} isFormatValid={isUsernameFormatValid} onChange={setUsername} />}
 
                     <div className="space-y-1">
                         <label className="text-xs font-bold text-zinc-300">อีเมล (Email)</label>

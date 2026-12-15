@@ -1,16 +1,17 @@
-﻿'use client'
+﻿﻿﻿'use client'
 
 import { useEffect, useState, useRef } from 'react'
 import type { User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import Link from 'next/link'
-import Image from 'next/image'
 import Footer from '@/components/Footer'
 import Header from '@/components/Header'
+import EpisodePicker from './EpisodePicker'
+import RecommendedMovies from './RecommendedMovies'
+import WatchPlayerPanel, { retryButtonClass } from './WatchPlayerPanel'
+import WatchStructuredData from './WatchStructuredData'
 import { saveWatchProgress } from '@/lib/history'
 import { recordView } from '@/lib/views'
-import { reportPlayback } from '@/lib/playback-metrics'
-import { Lock, Flame } from 'lucide-react'
 import type { Movie, Episode } from '@/lib/types'
 
 interface WatchContentProps {
@@ -18,12 +19,8 @@ interface WatchContentProps {
     initialEp: number | null
 }
 
-const retryButtonClass = 'min-h-11 rounded-xl bg-amber-500 px-4 text-sm font-bold text-black hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400'
-
 function WatchContent({ movieId, initialEp }: WatchContentProps) {
     const videoRef = useRef<HTMLVideoElement | null>(null)
-    const playbackAttempts = useRef(new WeakMap<HTMLVideoElement, { startedAt: number; playing: boolean }>())
-
     const [user, setUser] = useState<User | null>(null)
     const [isVip, setIsVip] = useState<boolean>(false)
     const [movie, setMovie] = useState<Movie | null>(null)
@@ -269,27 +266,7 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
     return (
         <div className="min-h-screen bg-[#0b0b0d] text-white font-sans selection:bg-amber-500 selection:text-black flex flex-col justify-between">
 
-            {movie && currentEp && (
-                <script
-                    type="application/ld+json"
-                    dangerouslySetInnerHTML={{
-                        __html: JSON.stringify({
-                            '@context': 'https://schema.org',
-                            '@type': 'VideoObject',
-                            name: `${movie.title} EP.${currentEp.episode_number}`,
-                            description: movie.description || undefined,
-                            url: `${process.env.NEXT_PUBLIC_SITE_URL ?? 'https://ai-sortflim.vercel.app'}/watch?movieId=${movie.id}&episode=${currentEp.episode_number}`,
-                            thumbnailUrl: movie.poster_url || undefined,
-                            uploadDate: currentEp.created_at,
-                            isPartOf: {
-                                '@type': 'TVSeries',
-                                name: movie.title,
-                                url: `${process.env.NEXT_PUBLIC_SITE_URL ?? 'https://ai-sortflim.vercel.app'}/title/${encodeURIComponent(movie.title)}`,
-                            },
-                        }),
-                    }}
-                />
-            )}
+            <WatchStructuredData movie={movie} episode={currentEp} />
 
             <div>
                 <Header activeGenre={genreTags[0] ?? null} onNavigate={stopAndClearVideo} />
@@ -306,83 +283,17 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
                     {/* Main Grid: Player + Episode Controls */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
 
-                        {/* Left Column: 9:16 HTML5 Video Player */}
-                        <div className="lg:col-span-5 flex justify-center">
-                            <div className="w-full max-w-[360px] aspect-[9/16] bg-black rounded-3xl overflow-hidden border border-zinc-800 shadow-2xl relative flex items-center justify-center">
-                                {isLocked ? (
-                                    <div className="w-full h-full bg-zinc-900/95 p-6 flex flex-col items-center justify-center text-center z-30 space-y-4">
-                                        <Lock className="w-12 h-12 text-amber-400" aria-hidden="true" />
-                                        <h3 className="text-lg font-extrabold text-amber-400">EP.{currentEp?.episode_number} เฉพาะสมาชิก VIP</h3>
-                                        <p className="text-xs text-zinc-400 leading-relaxed">
-                                            ตอนนี้เป็นตอนพิเศษ Early Access สมัคร VIP เพื่อปลดล็อกดูทันที
-                                        </p>
-                                        <button
-                                            onClick={handleUpgradeVip}
-                                            className="w-full py-3 bg-gradient-to-r from-amber-400 to-amber-600 text-black font-extrabold rounded-2xl shadow-xl hover:brightness-110 transition text-sm"
-                                        >
-                                            สมัครสมาชิก VIP รับชมได้ทันที
-                                        </button>
-                                    </div>
-                                ) : currentEp?.stream_path && !videoFailed ? (
-                                    <div className="w-full h-full relative overflow-hidden bg-black flex items-center justify-center">
-                                        <video
-                                            ref={videoRef}
-                                            key={currentEp.id || currentEp.stream_path}
-                                            className="w-full h-full object-cover"
-                                            controls
-                                            autoPlay
-                                            playsInline
-                                            preload="metadata"
-                                            controlsList="nodownload"
-                                            src={currentEp.stream_path}
-                                            onEnded={handleVideoEnded}
-                                            onPlay={(event) => {
-                                                const video = event.currentTarget
-                                                if (playbackAttempts.current.has(video)) return
-                                                playbackAttempts.current.set(video, { startedAt: performance.now(), playing: false })
-                                                reportPlayback(currentEp, { event: 'play_attempt' })
-                                            }}
-                                            onPlaying={(event) => {
-                                                const attempt = playbackAttempts.current.get(event.currentTarget)
-                                                if (!attempt || attempt.playing) return
-                                                attempt.playing = true
-                                                reportPlayback(currentEp, {
-                                                    event: 'play_started',
-                                                    startupMs: Math.round(performance.now() - attempt.startedAt),
-                                                })
-                                            }}
-                                            onError={(event) => {
-                                                const video = event.currentTarget
-                                                if (!video.hasAttribute('src')) return
-                                                const attempt = playbackAttempts.current.get(video)
-                                                reportPlayback(currentEp, {
-                                                    event: 'video_error',
-                                                    phase: attempt?.playing ? 'playback' : attempt ? 'startup' : 'load',
-                                                    code: video.error?.code ?? 0,
-                                                })
-                                                setFailedEpId(currentEp.id)
-                                            }}
-                                        >
-                                            เบราว์เซอร์ของคุณไม่รองรับการเล่นวิดีโอ
-                                        </video>
-
-                                    </div>
-                                ) : (
-                                    <div className="space-y-4 px-6 text-center">
-                                        <p role="status" className="text-sm font-semibold text-zinc-200">
-                                            {loadIssue === 'episodes' ? 'โหลดรายการตอนไม่สำเร็จ'
-                                                : videoFailed ? 'เล่นวิดีโอตอนนี้ไม่ได้'
-                                                : currentEp ? 'ตอนนี้ยังไม่มีวิดีโอ'
-                                                : 'เรื่องนี้ยังไม่มีตอนให้รับชม'}
-                                        </p>
-                                        <button type="button" onClick={retryLoading} className={retryButtonClass}>
-                                            {videoFailed ? 'ลองเล่นอีกครั้ง' : 'ลองโหลดอีกครั้ง'}
-                                        </button>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-
+                        <WatchPlayerPanel
+                            currentEp={currentEp}
+                            isLocked={isLocked}
+                            videoFailed={videoFailed}
+                            loadIssue={loadIssue}
+                            videoRef={videoRef}
+                            onUpgrade={handleUpgradeVip}
+                            onRetry={retryLoading}
+                            onEnded={handleVideoEnded}
+                            onVideoError={() => setFailedEpId(currentEp?.id ?? null)}
+                        />
                         {/* Right Column: Title, Buttons, Grid Selector & Description */}
                         <div className="lg:col-span-7 space-y-6">
 
@@ -429,46 +340,7 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
                                 </div>
                             </div>
 
-                            {/* Grid เลือกตอน (Episode Matrix) */}
-                            <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-3xl p-5 md:p-6 space-y-4">
-                                <div className="flex items-center justify-between text-xs font-bold text-zinc-400">
-                                    <span>เลือกตอน ({episodes.length} ตอน)</span>
-                                    <span className="text-amber-400 inline-flex items-center gap-1"><Lock className="w-3.5 h-3.5" aria-hidden="true" /> ตอนพิเศษสำหรับ VIP</span>
-                                </div>
-
-                                <div className="grid grid-cols-6 sm:grid-cols-8 md:grid-cols-10 gap-2 max-h-64 overflow-y-auto pr-1">
-                                    {episodes.map((ep) => {
-                                        const isEpLocked = ep.access_level === 'early_access' && !isVip
-                                        const isSelected = currentEp?.id === ep.id
-                                        const isWatched = watchedEpIds.has(ep.id)
-
-                                        return (
-                                            <button
-                                                key={ep.id}
-                                                onClick={() => selectEpisode(ep)}
-                                                className={`relative py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center ${isSelected
-                                                        ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/30 ring-2 ring-amber-400'
-                                                        : isEpLocked
-                                                            ? 'bg-zinc-800/50 text-zinc-500 hover:bg-zinc-700/60'
-                                                            : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white'
-                                                    }`}
-                                            >
-                                                {ep.episode_number}
-
-                                                {isEpLocked ? (
-                                                    <span className="absolute -top-1 -right-1 bg-amber-500 text-black rounded-full p-0.5">
-                                                        <Lock className="w-2 h-2" aria-hidden="true" />
-                                                    </span>
-                                                ) : isWatched && !isSelected ? (
-                                                    <span className="absolute top-0.5 right-1 text-[9px] text-emerald-400 font-bold">
-                                                        ✓
-                                                    </span>
-                                                ) : null}
-                                            </button>
-                                        )
-                                    })}
-                                </div>
-                            </div>
+                            <EpisodePicker episodes={episodes} currentEp={currentEp} isVip={isVip} watchedEpIds={watchedEpIds} onSelect={selectEpisode} />
 
                             {/* เรื่องย่อ */}
                             <div className="bg-zinc-900/40 border border-zinc-800/60 rounded-3xl p-5 space-y-2">
@@ -481,46 +353,7 @@ function WatchContent({ movieId, initialEp }: WatchContentProps) {
                         </div>
                     </div>
 
-                    {/* SECTION: เรื่องอื่นที่น่าดู */}
-                    {otherMovies.length > 0 && (
-                        <section className="space-y-4 pt-6 border-t border-zinc-800/60">
-                            <div className="flex items-center justify-between">
-                                <h3 className="text-lg font-black text-white flex items-center gap-2">
-                                    <span className="text-amber-500 inline-flex items-center gap-1"><Flame className="w-4 h-4" aria-hidden="true" /> เรื่องอื่นที่น่าดู</span>
-                                </h3>
-                            </div>
-
-                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                                {otherMovies.map((m) => (
-                                    <Link key={m.id} href={`/title/${encodeURIComponent(m.title)}/watch`} onClick={stopAndClearVideo} className="group flex flex-col">
-                                        <div className="relative aspect-[3/4] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800/90 group-hover:border-amber-500/70 transition duration-300 shadow-xl">
-                                            {m.poster_url ? (
-                                                <Image
-                                                    src={m.poster_url}
-                                                    alt={m.title}
-                                                    fill
-                                                    sizes="(max-width: 640px) 45vw, 15vw"
-                                                    className="object-cover group-hover:scale-105 transition duration-500"
-                                                />
-                                            ) : (
-                                                <div className="w-full h-full flex items-center justify-center text-zinc-700 text-xs">ไม่มีรูป</div>
-                                            )}
-                                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2.5">
-                                                <span className="text-[10px] font-bold text-amber-400 bg-black/60 px-2 py-0.5 rounded backdrop-blur">
-                                                    ดูเรื่องนี้ →
-                                                </span>
-                                            </div>
-                                        </div>
-                                        <div className="mt-2 px-0.5">
-                                            <h4 className="text-xs sm:text-sm font-bold text-zinc-200 group-hover:text-amber-400 transition truncate">
-                                                {m.title}
-                                            </h4>
-                                        </div>
-                                    </Link>
-                                ))}
-                            </div>
-                        </section>
-                    )}
+                    <RecommendedMovies movies={otherMovies} onNavigate={stopAndClearVideo} />
 
                 </main>
             </div>
