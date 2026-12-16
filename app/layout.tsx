@@ -37,9 +37,12 @@ export const metadata: Metadata = {
     index: true,
     follow: true,
   },
-  ...(process.env.GOOGLE_SITE_VERIFICATION
-    ? { verification: { google: process.env.GOOGLE_SITE_VERIFICATION } }
-    : {}),
+  verification: {
+    google: Array.from(new Set([
+      "2aw9YTOL8m6f6hakm8qqdfSDG3NtpX_1ve0CvkCljn4",
+      process.env.GOOGLE_SITE_VERIFICATION?.trim() || "",
+    ].filter(Boolean))),
+  },
   appleWebApp: {
     capable: true,
     title: "MOVIES AI",
